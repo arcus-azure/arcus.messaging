@@ -115,6 +115,13 @@ namespace Arcus.Messaging.ServiceBus
         {
             private bool _messageIsSettled = false;
 
+            public Task RenewMessageLockAsync(CancellationToken cancellationToken)
+            {
+                return RenewMessageLockCoreAsync(cancellationToken);
+            }
+
+            protected abstract Task RenewMessageLockCoreAsync(CancellationToken cancellationToken);
+
             public async Task CompleteMessageAsync(CancellationToken cancellationToken)
             {
                 if (_messageIsSettled)
@@ -200,6 +207,11 @@ namespace Arcus.Messaging.ServiceBus
             {
                 return _receiver.AbandonMessageAsync(_message, newMessageProperties, cancellationToken);
             }
+
+            protected override Task RenewMessageLockCoreAsync(CancellationToken cancellationToken)
+            {
+                return _receiver.RenewMessageLockAsync(_message, cancellationToken);
+            }
         }
 
         private sealed class MessageSettleViaSessionEventArgs : MessageSettleStrategy
@@ -231,6 +243,20 @@ namespace Arcus.Messaging.ServiceBus
             {
                 return _eventArgs.AbandonMessageAsync(_eventArgs.Message, newMessageProperties, cancellationToken);
             }
+
+            protected override Task RenewMessageLockCoreAsync(CancellationToken cancellationToken)
+            {
+                return _eventArgs.RenewSessionLockAsync(cancellationToken);
+            }
+        }
+
+        /// <summary>
+        /// Renews the lock that is held on the Azure Service Bus message.
+        /// </summary>
+        /// <param name="cancellationToken">The optional <see cref="CancellationToken"/> instance to signal the request to cancel the operation.</param>
+        public Task RenewMessageLockAsync(CancellationToken cancellationToken)
+        {
+            return MessageSettle.RenewMessageLockAsync(cancellationToken);
         }
 
         /// <summary>
