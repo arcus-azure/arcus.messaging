@@ -30,7 +30,7 @@ namespace Arcus.Messaging.ServiceBus
             FullyQualifiedNamespace = fullyQualifiedNamespace;
             EntityPath = entityPath;
             EntityType = entityType;
-            SystemProperties = AzureServiceBusSystemProperties.CreateFrom(message);
+            SystemProperties = AzureServiceBusSystemProperties.CreateFrom(message, messageSettle.GetLockedUntil);
             LockToken = message.LockToken;
             DeliveryCount = message.DeliveryCount;
         }
@@ -114,6 +114,8 @@ namespace Arcus.Messaging.ServiceBus
         internal abstract class MessageSettleStrategy
         {
             private bool _messageIsSettled = false;
+
+            public abstract DateTimeOffset GetLockedUntil();
 
             public Task RenewMessageLockAsync(CancellationToken cancellationToken)
             {
@@ -212,6 +214,11 @@ namespace Arcus.Messaging.ServiceBus
             {
                 return _receiver.RenewMessageLockAsync(_message, cancellationToken);
             }
+
+            public override DateTimeOffset GetLockedUntil()
+            {
+                return _message.LockedUntil;
+            }
         }
 
         private sealed class MessageSettleViaSessionEventArgs : MessageSettleStrategy
@@ -248,11 +255,20 @@ namespace Arcus.Messaging.ServiceBus
             {
                 return _eventArgs.RenewSessionLockAsync(cancellationToken);
             }
+
+            public override DateTimeOffset GetLockedUntil()
+            {
+                return _eventArgs.SessionLockedUntil;
+            }
         }
 
         /// <summary>
         /// Renews the lock that is held on the Azure Service Bus message.
         /// </summary>
+        /// <remarks>
+        /// For session-enabled entities, this renews the session lock, which covers all messages in the session.
+        /// The updated expiry is available through <see cref="AzureServiceBusSystemProperties.LockedUntil"/>.
+        /// </remarks>
         /// <param name="cancellationToken">The optional <see cref="CancellationToken"/> instance to signal the request to cancel the operation.</param>
         public Task RenewMessageLockAsync(CancellationToken cancellationToken)
         {
@@ -360,15 +376,17 @@ namespace Arcus.Messaging.Abstractions.ServiceBus
     /// </summary>
     public class AzureServiceBusSystemProperties
     {
-        private AzureServiceBusSystemProperties(ServiceBusReceivedMessage message)
+        private readonly Func<DateTimeOffset> _lockedUntilRetriever;
+
+        private AzureServiceBusSystemProperties(ServiceBusReceivedMessage message, Func<DateTimeOffset> lockedUntilRetriever)
         {
+            _lockedUntilRetriever = lockedUntilRetriever;
             DeadLetterSource = message.DeadLetterSource;
             DeliveryCount = message.DeliveryCount;
             EnqueuedSequenceNumber = message.EnqueuedSequenceNumber;
             EnqueuedTime = message.EnqueuedTime;
             LockToken = message.LockToken;
             IsLockTokenSet = message.LockToken != null && message.LockToken != Guid.Empty.ToString();
-            LockedUntil = message.LockedUntil;
             IsReceived = message.SequenceNumber > -1;
             SequenceNumber = message.SequenceNumber;
             ContentType = message.ContentType;
@@ -382,7 +400,12 @@ namespace Arcus.Messaging.Abstractions.ServiceBus
         public static AzureServiceBusSystemProperties CreateFrom(ServiceBusReceivedMessage message)
         {
             ArgumentNullException.ThrowIfNull(message);
-            return new AzureServiceBusSystemProperties(message);
+            return new AzureServiceBusSystemProperties(message, () => message.LockedUntil);
+        }
+
+        internal static AzureServiceBusSystemProperties CreateFrom(ServiceBusReceivedMessage message, Func<DateTimeOffset> lockedUntilRetriever)
+        {
+            return new AzureServiceBusSystemProperties(message, lockedUntilRetriever);
         }
 
         /// <summary>
@@ -465,9 +488,10 @@ namespace Arcus.Messaging.Abstractions.ServiceBus
         /// <remarks>
         /// 	For messages retrieved under a lock (peek-lock receive mode, not pre-settled) this property reflects the UTC
         ///     instant until which the message is held locked in the queue/subscription. When the lock expires, the <see cref="P:Azure.Messaging.ServiceBus.ServiceBusReceivedMessage.DeliveryCount" />
-        ///     is incremented and the message is again available for retrieval. This property is read-only.
+        ///     is incremented and the message is again available for retrieval. For session-enabled entities, this reflects
+        ///     the session lock expiry, including automatic renewals. This property is read-only.
         /// </remarks>
-        public DateTimeOffset LockedUntil { get; }
+        public DateTimeOffset LockedUntil => _lockedUntilRetriever();
 
         /// <summary>
         /// Gets the content type descriptor.
